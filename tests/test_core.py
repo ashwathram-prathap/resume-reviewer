@@ -268,7 +268,8 @@ def test_temp_folder_is_removed_when_we_are_stopped(sig, tmp_path):
     doc = tmp_path / "d.png"
     doc.write_bytes(make("png", PAGE))
     p = subprocess.Popen([sys.executable, ROOT / "src/resume_review.py", doc], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         env=os.environ | {"RESUME_REVIEW_CLAUDE": str(fake), "TMPDIR": str(tmp_path)})
+                         env=os.environ | {"RESUME_REVIEW_CLAUDE": str(fake), "TMPDIR": str(tmp_path)},
+                         preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))  # a shell's "&" makes children ignore it
     for _ in range(300):
         if (tmp_path / "ran").exists() and (tmp_path / "ran").read_text():
             break
