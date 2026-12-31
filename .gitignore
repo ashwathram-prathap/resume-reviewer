@@ -1,0 +1,6 @@
+bin/
+.build/
+.ocr-cache/
+__pycache__/
+.pytest_cache/
+Inbox/
