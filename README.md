@@ -49,7 +49,7 @@ the same Mac, to see exactly what it sends. The people in the tests do not exist
 way of writing contact details.
 
     python3 -m pip install pytest
-    python3 -B -m pytest -p no:cacheprovider tests     # about a minute, no model calls
+    python3 -B -m pytest -p no:cacheprovider tests     # about a minute, no model calls; needs ./build.sh first and Lean 4 in ~/.elan/bin
     lean lean/Gate.lean; lean lean/Delete.lean
     python3 -B tests/run_labelled.py                   # real model, 16 calls on your account
     python3 -B tests/run_marker.py                     # real model, 1 call; searches your Mac for leftovers
