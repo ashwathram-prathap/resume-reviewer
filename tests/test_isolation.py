@@ -7,6 +7,12 @@ from helpers import line, make
 import resume_review as rr
 
 
+@pytest.fixture(autouse=True)
+def needs_claude():
+    if not Path(rr.CLAUDE).exists():
+        pytest.skip(f"claude not found at {rr.CLAUDE}: set RESUME_REVIEW_CLAUDE to its path")
+
+
 class Fake(http.server.BaseHTTPRequestHandler):
     bodies, reply = [], "NOT_RESUME"
 

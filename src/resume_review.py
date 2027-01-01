@@ -6,7 +6,8 @@ Exit code: 0 review, 2 not a résumé, 3 file not usable, 4 could not finish.
 
 Each run makes one new `claude` call with no tools, MCP servers, settings, memory or saved session.
 The document is passed through pipes and never written to disk by this program.
-A file in Inbox/ is permanently deleted once its reply is printed. A file anywhere else is never touched.
+A file in Inbox/ is permanently deleted once its reply is printed, unless the review could not finish.
+A file anywhere else is never touched.
 """
 import base64
 import json
@@ -111,6 +112,8 @@ def sniff(data):
         return "webp"
     if data[4:8] == b"ftyp" and data[8:12] in (b"heic", b"heix", b"mif1", b"heim", b"heis"):
         return "heic"
+    if b"%PDF-" in data[:1024]:  # PDF readers accept a few stray bytes before the header
+        return "pdf"
     return None
 
 
@@ -185,6 +188,9 @@ def delete_source(path, kind, before):
     path = Path(path)
     try:
         inside = os.path.samefile(path.parent, INBOX)
+    except OSError:  # there is no Inbox, or no such folder: nothing here is ours to delete
+        return
+    try:
         same = before is not None and file_id(path) == before
         if should_delete(kind, inside, same):
             os.unlink(path)
@@ -192,6 +198,14 @@ def delete_source(path, kind, before):
             print("[file kept in Inbox: delete it or try again]", file=sys.stderr)
     except OSError:
         print("[could not delete the file: check Inbox]", file=sys.stderr)
+
+
+def reader_kind(code):
+    """Model in lean/Delete.lean. What the page reader's exit code means; None is a time-out, below zero is killed.
+    Only the reader's own verdict on the file (10 to 13) makes it unusable. Anything else may work next time."""
+    if code == 0:
+        return None
+    return "bad_input" if code in (10, 11, 12, 13) else "failed"
 
 
 def read_pages(data, kind):
@@ -202,16 +216,16 @@ def read_pages(data, kind):
             ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)(deny file-write*)",
              str(PAGETOOL), kind, str(MAX_PAGES), str(MAX_SIDE), str(MAX_PIXELS)],
             input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd="/var/empty", timeout=READ_TIMEOUT)
+        code = p.returncode
     except subprocess.TimeoutExpired:
-        raise BadInput("corrupt") from None
+        code = None
     except OSError:
         raise Failed("page reader missing: run build.sh") from None
-    if p.returncode in (10, 11, 12, 13):
-        raise BadInput({10: "corrupt", 11: "locked", 12: "pages", 13: "pixels"}[p.returncode])
-    if p.returncode < 0:  # the decoder crashed on this file
-        raise BadInput("corrupt")
-    if p.returncode:
-        raise Failed(f"page reader exit {p.returncode}: run build.sh")
+    if reader_kind(code) == "bad_input":
+        raise BadInput({10: "corrupt", 11: "locked", 12: "pages", 13: "pixels"}[code])
+    if reader_kind(code) == "failed":  # slow or stopped: the file was not judged, so it must not count as damaged
+        raise Failed("page reader timed out" if code is None else "page reader stopped" if code < 0
+                     else f"page reader exit {code}: run build.sh")
     out = json.loads(p.stdout)
     return out["pages"], "\n".join(out["text"])
 
@@ -229,8 +243,7 @@ def owner_details(env):
         mail = json.loads((base / ".claude.json").read_text())["oauthAccount"]["emailAddress"]
     except (OSError, ValueError, KeyError, TypeError):
         return set()
-    parts = {contact_filter.squash(mail), contact_filter.squash(mail.split("@")[0])}
-    return {p for p in parts if len(p) >= 5}
+    return contact_filter.mail_keys(mail)
 
 
 def claude_args(system):
@@ -324,11 +337,11 @@ def build_reply(answer, details=frozenset()):
         m = re.fullmatch(r"\**(WORKS|FIX)\s*\d?\**:\**\s*(.+)", line)
         if not m:
             raise Failed("unexpected answer form")
-        # A line holding a contact detail is dropped whole, so no half of it is left.
-        if contact_filter.is_clean(m[2], details):
-            text = plain(m[2])
-            if text and len(text) <= MAX_ITEM and contact_filter.is_clean(text, details):
-                items[m[1]].append(text)
+        # Length first, so a very long line is never searched. A line holding a contact detail is dropped whole,
+        # so no half of it is left.
+        text = plain(m[2])
+        if text and len(text) <= MAX_ITEM and contact_filter.is_clean(m[2], details) and contact_filter.is_clean(text, details):
+            items[m[1]].append(text)
     works, fixes = items["WORKS"][:1], items["FIX"][:3]
     while len(fixes) > 1 and not fits(layout(works, fixes)):
         fixes.pop()
@@ -369,8 +382,11 @@ def main(argv):
         result = review(data)
     except BadInput as e:
         result = Result("bad_input", BAD[e.args[0]])
-    except OSError:
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         result = Result("bad_input", BAD["corrupt"])
+    except OSError:  # no permission, a disk error: the file was never read, so it is kept
+        review.last_failure = "could not read the file"
+        result = Result("failed", FAILED)
     except KeyboardInterrupt:
         return 4
     print(result.text, flush=True)  # the reply is out before anything is deleted
