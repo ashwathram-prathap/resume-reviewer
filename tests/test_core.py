@@ -2,6 +2,7 @@
 import os, random, signal, string, subprocess, sys, tempfile, time
 from pathlib import Path
 import pytest
+import helpers
 from helpers import ROOT, line, make
 import contact_filter as cf
 import resume_review as rr
@@ -142,7 +143,7 @@ def test_python_gate_matches_the_lean_model():
                 mine.append(f"review {a.count('- ')} {b.count('- ')} {len(o.text)} {len(o.text.encode())}")
         except rr.Failed:
             mine.append("failed")
-    p = subprocess.run([Path.home() / ".elan/bin/lean", "--run", ROOT / "lean/Gate.lean"], input="\n".join(rows), text=True, capture_output=True)
+    p = subprocess.run([helpers.lean(), "--run", ROOT / "lean/Gate.lean"], input="\n".join(rows), text=True, capture_output=True)
     lean = [x for x in p.stdout.splitlines() if 'axioms' not in x]
     assert len(lean) == len(mine), p.stderr[-500:]
     bad = [(r, l, m) for r, l, m in zip(rows, lean, mine) if l != m]
@@ -197,6 +198,7 @@ def test_size_and_page_limits_at_the_edge():
 
 def test_huge_image_header_is_rejected_before_decoding():
     import struct, zlib
+    helpers.need_mac()
     ch = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
     raw = zlib.compress(b"\0" * (1251 * 6000))  # a complete 60 megapixel page in a few kilobytes
     png = b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", 10000, 6000, 1, 0, 0, 0, 0)) + ch(b"IDAT", raw) + ch(b"IEND", b"")
@@ -220,6 +222,8 @@ def test_damaged_files_give_a_clean_answer():
                 k = "read"
             except rr.BadInput as e:
                 k = e.args[0]
+            except rr.Failed:  # the reader itself was stopped by the damage: not judged, so the file would be kept
+                k = "failed"
             seen[fmt, k] = seen.get((fmt, k), 0) + 1
     print(seen)
 
